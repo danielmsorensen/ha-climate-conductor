@@ -1,0 +1,296 @@
+"""Evaluation loop: gather inputs, plan, report and (in Active) apply."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING, Any
+
+from homeassistant.components import persistent_notification
+from homeassistant.const import CONF_NAME, EVENT_HOMEASSISTANT_STARTED
+from homeassistant.core import CALLBACK_TYPE, Context, Event, callback
+from homeassistant.helpers import condition
+from homeassistant.helpers.debounce import Debouncer
+from homeassistant.helpers.event import (
+    EventStateChangedData,
+    async_track_point_in_time,
+    async_track_state_change_event,
+    async_track_time_interval,
+)
+from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
+
+from .const import (
+    CONF_AREA,
+    CONF_CLIMATES,
+    CONF_FALLBACK_RATE,
+    CONF_HOLD,
+    CONF_MARGIN,
+    CONF_MATRIX,
+    CONF_OCCUPANCY,
+    CONF_RULE_LABEL,
+    CONF_WATCH,
+    DEFAULT_CAP,
+    DEFAULT_FALLBACK_RATE,
+    DEFAULT_HOLD,
+    DEFAULT_MARGIN,
+    DOMAIN,
+    LOGGER,
+    MODE_ACTIVE,
+    MODE_OFF,
+    MODE_WATCH,
+    STORAGE_VERSION,
+    SUBENTRY_ROOM,
+)
+from .inputs import collect_script_rules, is_flaky, read_room, read_rows
+from .planner import Plan, PlanInput, Value, plan
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from homeassistant.config_entries import ConfigEntry
+    from homeassistant.core import HomeAssistant
+    from homeassistant.helpers.condition import ConditionsChecker
+
+TICK = timedelta(minutes=5)
+COOLDOWN = 5  # seconds between event-driven evaluations
+
+
+class Conductor:
+    """One System: evaluates rules and drives its rooms."""
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+        """Read the System's options and rooms."""
+        self.hass = hass
+        self.entry = entry
+        self.options = entry.options
+        self.name: str = entry.options.get(CONF_NAME, entry.title)
+        self.rooms: dict[str, list[str]] = {
+            sub.data[CONF_AREA]: list(sub.data[CONF_CLIMATES])
+            for sub in entry.subentries.values()
+            if sub.subentry_type == SUBENTRY_ROOM
+        }
+        self.mode: str = MODE_WATCH
+        self.away_until: datetime | None = None
+        self.cap: float = DEFAULT_CAP
+        self.plan: Plan | None = None
+        self.occupied: bool | None = None
+        self.errors: list[str] = []
+        self.context = Context()
+        self._listeners: list[Callable[[], None]] = []
+        self._unsubs: list[CALLBACK_TYPE] = []
+        self._timer: CALLBACK_TYPE | None = None
+        self._checker: ConditionsChecker | None = None
+        self._resend = False
+        self._sent: dict[str, Value] = {}
+        self._flaky = True
+        self._store: Store[dict[str, Any]] = Store(
+            hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}"
+        )
+        self._debouncer = Debouncer(
+            hass, LOGGER, cooldown=COOLDOWN, immediate=True, function=self._run
+        )
+
+    @property
+    def notification_id(self) -> str:
+        """Persistent notification used for errors."""
+        return f"{DOMAIN}_{self.entry.entry_id}"
+
+    def add_listener(self, cb: Callable[[], None]) -> Callable[[], None]:
+        """Call cb after each evaluation; return a remover."""
+        self._listeners.append(cb)
+        return lambda: self._listeners.remove(cb)
+
+    async def async_start(self) -> None:
+        """Load state, build the occupancy check and subscribe."""
+        stored = await self._store.async_load() or {}
+        self._sent = stored.get("sent", {})
+        self._flaky = stored.get("flaky", True)
+
+        conditions = self.options.get(CONF_OCCUPANCY) or []
+        occupancy_entities: set[str] = set()
+        if conditions:
+            try:
+                conf = await condition.async_validate_conditions_config(
+                    self.hass, conditions
+                )
+                self._checker = await condition.async_conditions_from_config(
+                    self.hass, conf, LOGGER, f"{self.name} occupancy"
+                )
+                for cond in conf:
+                    occupancy_entities |= condition.async_extract_entities(cond)
+            except Exception:  # noqa: BLE001
+                LOGGER.warning("%s: invalid occupancy condition", self.name)
+
+        watched = set(self.options.get(CONF_WATCH) or []) | occupancy_entities
+        if watched:
+            self._unsubs.append(
+                async_track_state_change_event(
+                    self.hass, sorted(watched), self._on_state_only
+                )
+            )
+        always = [self.options[CONF_MATRIX]] + [
+            c for climates in self.rooms.values() for c in climates
+        ]
+        self._unsubs.append(
+            async_track_state_change_event(self.hass, always, self._on_any_change)
+        )
+        self._unsubs.append(async_track_time_interval(self.hass, self._on_tick, TICK))
+        if self.hass.is_running:
+            self.hass.async_create_task(self.async_refresh(resend=True))
+        else:
+            self._unsubs.append(
+                self.hass.bus.async_listen_once(
+                    EVENT_HOMEASSISTANT_STARTED, self._on_started
+                )
+            )
+
+    async def async_stop(self) -> None:
+        """Unsubscribe everything."""
+        for unsub in self._unsubs:
+            unsub()
+        self._unsubs.clear()
+        if self._timer:
+            self._timer()
+            self._timer = None
+        self._debouncer.async_cancel()
+
+    @callback
+    def _on_state_only(self, event: Event[EventStateChangedData]) -> None:
+        old, new = event.data["old_state"], event.data["new_state"]
+        if old is not None and new is not None and old.state == new.state:
+            return
+        self.hass.async_create_task(self.async_request())
+
+    @callback
+    def _on_any_change(self, _event: Event[EventStateChangedData]) -> None:
+        self.hass.async_create_task(self.async_request())
+
+    @callback
+    def _on_tick(self, _now: datetime) -> None:
+        self.hass.async_create_task(self.async_request())
+
+    @callback
+    def _on_timer(self, _now: datetime) -> None:
+        self._timer = None
+        self.hass.async_create_task(self.async_request())
+
+    async def _on_started(self, _event: Event) -> None:
+        await self.async_refresh(resend=True)
+
+    async def async_request(self, *, resend: bool = False) -> None:
+        """Evaluate soon, at most once per cooldown."""
+        self._resend |= resend
+        await self._debouncer.async_call()
+
+    async def async_refresh(self, *, resend: bool = False) -> None:
+        """Evaluate now."""
+        self._resend |= resend
+        await self._run()
+
+    async def _run(self) -> None:
+        if self.mode == MODE_OFF:
+            return
+        rows = read_rows(self.hass, self.options[CONF_MATRIX])
+        if rows is None:
+            self._report(["Matrix unavailable"])
+            return
+        data, columns = rows
+        rules, errors = await collect_script_rules(
+            self.hass, self.options[CONF_RULE_LABEL]
+        )
+        errors += [
+            f"Room {room} is not a matrix column"
+            for room in self.rooms
+            if room not in columns
+        ]
+        rooms = [room for room in self.rooms if room in columns]
+        self.occupied = self._checker(None) if self._checker else True
+        now = dt_util.now()
+        result = plan(
+            PlanInput(
+                now=now.hour * 60 + now.minute,
+                rules=rules,
+                rows=data,
+                rooms=rooms,
+                readings={r: read_room(self.hass, self.rooms[r]) for r in rooms},
+                occupied=self.occupied,
+                away_in=self._away_in(now),
+                cap=self.cap,
+                margin=float(self.options.get(CONF_MARGIN, DEFAULT_MARGIN)),
+                fallback_rate=float(
+                    self.options.get(CONF_FALLBACK_RATE, DEFAULT_FALLBACK_RATE)
+                ),
+                hold=int(self.options.get(CONF_HOLD, DEFAULT_HOLD)),
+            )
+        )
+        self.plan = result
+        self._schedule(now, result.next_change)
+        if self.mode == MODE_ACTIVE:
+            await self._apply(result)
+        self._report(errors + result.errors)
+
+    def _away_in(self, now: datetime) -> int | None:
+        if self.away_until is None:
+            return None
+        minutes = round((self.away_until - now).total_seconds() / 60)
+        return minutes if minutes > 0 else None
+
+    def _schedule(self, now: datetime, minutes: int | None) -> None:
+        if self._timer:
+            self._timer()
+            self._timer = None
+        if minutes is None:
+            return
+        at = now.replace(second=0, microsecond=0) + timedelta(minutes=minutes)
+        self._timer = async_track_point_in_time(self.hass, self._on_timer, at)
+
+    async def _apply(self, result: Plan) -> None:
+        resend = self._resend or self._flaky
+        self._resend = False
+        for room, room_plan in result.rooms.items():
+            value = room_plan.value
+            if not resend and self._sent.get(room) == value:
+                continue
+            climates = self.rooms.get(room) or []
+            if not climates:
+                continue
+            try:
+                if value == "off":
+                    await self.hass.services.async_call(
+                        "climate",
+                        "turn_off",
+                        {"entity_id": climates},
+                        blocking=True,
+                        context=self.context,
+                    )
+                else:
+                    await self.hass.services.async_call(
+                        "climate",
+                        "set_temperature",
+                        {
+                            "entity_id": climates,
+                            "temperature": value,
+                            "hvac_mode": "heat",
+                        },
+                        blocking=True,
+                        context=self.context,
+                    )
+            except Exception:  # noqa: BLE001
+                LOGGER.warning("%s: could not set %s", self.name, room, exc_info=True)
+        self._sent = {room: p.value for room, p in result.rooms.items()}
+        self._flaky = any(is_flaky(self.hass, c) for c in self.rooms.values())
+        await self._store.async_save({"sent": self._sent, "flaky": self._flaky})
+
+    def _report(self, errors: list[str]) -> None:
+        self.errors = errors
+        if errors:
+            persistent_notification.async_create(
+                self.hass,
+                "\n".join(errors),
+                title=self.name,
+                notification_id=self.notification_id,
+            )
+        else:
+            persistent_notification.async_dismiss(self.hass, self.notification_id)
+        for cb in list(self._listeners):
+            cb()
