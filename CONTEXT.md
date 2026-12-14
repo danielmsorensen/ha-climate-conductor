@@ -1,0 +1,23 @@
+# Glossary
+
+- **System**: config entry; one heat source + its rooms + rules.
+- **Room**: area + climate entities it controls. Column in profile matrix.
+- **Profile**: per-room values (°C, 0 = off, empty = no opinion). Matrix Helper row or plain number.
+- **Rule**: profile + priority + window + conditions + preheat + occupancy mode.
+- **Desired**: final per-room target after layering, floors, tariff, overrides.
+- **Window**: rule's from/to time; from = to = all day.
+- **Preheat**: start a rule early by learned lead time so room hits target at window start.
+- **Rate**: learned room heat-up °C/min, per heat source.
+- **Occupancy mode**: required / hold / always.
+- **Hold**: time a `hold` rule stays after house becomes unoccupied.
+- **Away-until**: datetime; house treated away until then, preheats for return.
+- **Heat source**: select option, type boiler or heat_pump, optional adapter.
+- **Floor**: minimum desired. Setback floor (occupied/hold), away floor (away), frost floor (all modes).
+- **Anchor room**: heat-pump mode, kept open to prevent short cycling.
+- **Bank / coast**: ± offset in cheap / peak tariff windows.
+- **Stagger**: limit concurrent heat-pump preheats.
+- **Override**: manual change not made by integration; expires at next rule change or N h.
+- **Boost**: explicit temporary override via action.
+- **Resync**: scheduled clear of overrides + reapply.
+- **Mode**: Off / Watch / Active.
+- **Adapter**: heat-source-specific I/O (e.g. Octopus Cosy).
