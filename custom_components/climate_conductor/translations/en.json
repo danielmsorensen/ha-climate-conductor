@@ -1,3 +1,80 @@
 {
-  "title": "Climate Conductor"
+  "title": "Climate Conductor",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Climate Conductor",
+        "description": "Layered climate rules over your existing thermostats.",
+        "data": {
+          "name": "Name",
+          "matrix": "Profile matrix",
+          "rule_label": "Rule label",
+          "occupancy": "Occupied when",
+          "watch": "Re-evaluate when these change",
+          "unoccupied_hold": "Unoccupied hold",
+          "preheat_margin": "Preheat margin",
+          "fallback_rate": "Fallback heat-up rate"
+        },
+        "data_description": {
+          "matrix": "Matrix Helper entity. Rows are profiles, columns are area IDs.",
+          "rule_label": "Scripts with this label are the rules.",
+          "occupancy": "Passes while the house counts as occupied. Empty = always occupied.",
+          "watch": "Entities your rule scripts depend on.",
+          "unoccupied_hold": "How long a Hold rule keeps heating with nobody home after its start.",
+          "preheat_margin": "Multiplies the computed heat-up time.",
+          "fallback_rate": "Used when a room has no learned heating rate."
+        }
+      }
+    },
+    "error": {
+      "invalid_condition": "An occupancy condition is invalid."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "data": {
+          "matrix": "Profile matrix",
+          "rule_label": "Rule label",
+          "occupancy": "Occupied when",
+          "watch": "Re-evaluate when these change",
+          "unoccupied_hold": "Unoccupied hold",
+          "preheat_margin": "Preheat margin",
+          "fallback_rate": "Fallback heat-up rate"
+        }
+      }
+    },
+    "error": {
+      "invalid_condition": "An occupancy condition is invalid."
+    }
+  },
+  "config_subentries": {
+    "room": {
+      "initiate_flow": {
+        "user": "Add room"
+      },
+      "entry_type": "Room",
+      "step": {
+        "user": {
+          "title": "Room",
+          "data": {
+            "area": "Area"
+          },
+          "data_description": {
+            "area": "Its ID must match a matrix column."
+          }
+        },
+        "climates": {
+          "title": "Thermostats",
+          "data": {
+            "climates": "Thermostats"
+          }
+        }
+      },
+      "abort": {
+        "already_configured": "This area already has a room.",
+        "reconfigure_successful": "Room updated."
+      }
+    }
+  }
 }
