@@ -1,3 +1,4 @@
+import asyncio
 from datetime import timedelta
 
 from homeassistant.components import persistent_notification
@@ -7,6 +8,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant.common import async_fire_time_changed
 
+from custom_components.climate_conductor import coordinator
 from custom_components.climate_conductor.const import CONF_RULE_LABEL
 
 from .conftest import MATRIX, set_matrix
@@ -43,22 +45,6 @@ async def test_active_applies_changes_only(hass, setup):
     assert len(calls["off"]) == 1
 
 
-async def test_resend_when_flaky(hass, setup):
-    start, calls, _ = setup
-    conductor = await start()
-    conductor.mode = "active"
-    hass.states.async_set("climate.bedroom", "unavailable")
-    await conductor.async_refresh()
-    sent = len(calls["set"])
-    await conductor.async_refresh()
-    assert len(calls["set"]) == sent + 1
-    hass.states.async_set("climate.bedroom", "off", {"current_temperature": 17})
-    await conductor.async_refresh()
-    sent = len(calls["set"])
-    await conductor.async_refresh()
-    assert len(calls["set"]) == sent
-
-
 async def test_resend_on_start(hass, setup):
     start, calls, _ = setup
     hass.set_state(CoreState.not_running)
@@ -93,7 +79,11 @@ async def test_failing_rule_other_rules_apply(hass, setup):
 async def test_failing_rule_reported(hass, setup):
     start, _, _ = setup
     conductor = await start()
-    hass.states.async_set(MATRIX, "ok", {"data": {}, "columns": ["living", "bedroom"]})
+    hass.states.async_set(
+        MATRIX,
+        "ok",
+        {"data": {"other": {"living": 1}}, "columns": ["living", "bedroom"]},
+    )
     await conductor.async_refresh()
     assert conductor.errors == ['evening: no matrix row "Evening"']
     notes = persistent_notification._async_get_or_create_notifications(hass)  # noqa: SLF001
@@ -151,3 +141,100 @@ async def test_off_mode_does_nothing(hass, setup):
     await conductor.async_refresh(resend=True)
     assert conductor.plan is None
     assert calls["set"] == []
+
+
+async def test_climate_change_replans_without_running_scripts(hass, setup, monkeypatch):
+    start, _, freezer = setup
+    conductor = await start()
+    await conductor.async_refresh()
+    runs = []
+    real = coordinator.collect_script_rules
+
+    async def spy(*args):
+        runs.append(1)
+        return await real(*args)
+
+    monkeypatch.setattr(coordinator, "collect_script_rules", spy)
+    before = conductor.plan
+    hass.states.async_set("climate.living", "heat", {"current_temperature": 20})
+    freezer.tick(timedelta(seconds=6))
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+    assert conductor.plan is not before
+    assert runs == []
+
+
+async def test_flaky_resend_only_on_tick(hass, setup):
+    start, calls, freezer = setup
+    conductor = await start()
+    conductor.mode = "active"
+    await conductor.async_refresh(resend=True)
+    hass.states.async_set("climate.bedroom", "unavailable")
+    await conductor.async_refresh()
+    sent = len(calls["set"])
+    await conductor.async_refresh()
+    assert len(calls["set"]) == sent
+    freezer.tick(timedelta(minutes=5))
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+    assert len(calls["set"]) == sent + 1
+
+
+async def test_no_writes_after_stop(hass, setup, monkeypatch):
+    start, calls, _ = setup
+    conductor = await start()
+    conductor.mode = "active"
+    gate = asyncio.Event()
+    real = coordinator.collect_script_rules
+
+    async def slow(*args):
+        await gate.wait()
+        return await real(*args)
+
+    monkeypatch.setattr(coordinator, "collect_script_rules", slow)
+    task = hass.async_create_task(conductor.async_refresh(resend=True))
+    await asyncio.sleep(0)
+    await hass.config_entries.async_unload(conductor.entry.entry_id)
+    gate.set()
+    await task
+    await hass.async_block_till_done()
+    assert calls["set"] == []
+    assert conductor.next_change_at is None
+
+
+async def test_unload_after_start_logs_no_error(hass, setup, caplog):
+    start, _, _ = setup
+    hass.set_state(CoreState.not_running)
+    conductor = await start()
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_STARTED)
+    await hass.async_block_till_done()
+    await hass.config_entries.async_unload(conductor.entry.entry_id)
+    assert "Unable to remove unknown job listener" not in caplog.text
+
+
+async def test_invalid_occupancy_reported_and_unoccupied(hass, setup):
+    start, _, _ = setup
+    bad = [
+        {
+            "condition": "device",
+            "device_id": "missing",
+            "domain": "light",
+            "type": "is_on",
+            "entity_id": "light.x",
+        }
+    ]
+    conductor = await start(occupancy=bad)
+    await conductor.async_refresh()
+    assert "Occupancy condition is invalid" in conductor.errors
+    assert conductor.occupied is False
+
+
+async def test_empty_matrix_no_writes(hass, setup):
+    start, calls, _ = setup
+    conductor = await start()
+    conductor.mode = "active"
+    hass.states.async_set(MATRIX, "ok", {"data": {}, "columns": ["living", "bedroom"]})
+    await conductor.async_refresh(resend=True)
+    assert calls["set"] == []
+    assert calls["off"] == []
+    assert conductor.errors == ["Matrix unavailable"]

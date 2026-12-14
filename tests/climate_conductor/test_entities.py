@@ -48,7 +48,7 @@ async def test_active_rules_sensor(hass, setup):
     hass.states.async_set(
         "matrix_helper.climate_profiles",
         "ok",
-        {"data": {}, "columns": ["living", "bedroom"]},
+        {"data": {"other": {"living": 1}}, "columns": ["living", "bedroom"]},
     )
     await conductor.async_refresh()
     state = hass.states.get(ACTIVE)
