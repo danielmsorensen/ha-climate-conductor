@@ -1,3 +1,5 @@
+import json
+
 from homeassistant import config_entries
 from homeassistant.const import CONF_NAME
 from homeassistant.data_entry_flow import FlowResultType
@@ -172,3 +174,35 @@ async def test_room_reconfigure(hass):
     )
     assert result["reason"] == "reconfigure_successful"
     assert entry.subentries["den"].data[CONF_CLIMATES] == ["climate.b"]
+
+
+async def test_occupancy_with_for_is_json_safe(hass):
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    occupancy = [
+        {
+            "condition": "or",
+            "conditions": [
+                {
+                    "condition": "state",
+                    "entity_id": "person.a",
+                    "state": "home",
+                    "for": {"minutes": 2},
+                },
+                {
+                    "condition": "template",
+                    "value_template": "{{ is_state('person.b', 'home') }}",
+                },
+            ],
+        }
+    ]
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {**USER_INPUT, CONF_OCCUPANCY: occupancy}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    stored = result["options"][CONF_OCCUPANCY]
+    json.dumps(stored)
+    inner = stored[0]["conditions"]
+    assert inner[0]["for"] == "0:02:00"
+    assert inner[1]["value_template"] == "{{ is_state('person.b', 'home') }}"

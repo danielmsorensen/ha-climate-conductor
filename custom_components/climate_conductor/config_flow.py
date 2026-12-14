@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date, time, timedelta
 from typing import TYPE_CHECKING, Any, cast
 
 import voluptuous as vol
@@ -18,6 +19,7 @@ from homeassistant.helpers.schema_config_entry_flow import (
     SchemaFlowError,
     SchemaFlowFormStep,
 )
+from homeassistant.helpers.template import Template
 
 from .const import (
     CONF_AREA,
@@ -83,7 +85,25 @@ async def _validate(
     except (vol.Invalid, HomeAssistantError) as err:
         msg = "invalid_condition"
         raise SchemaFlowError(msg) from err
+    # The selector already parsed the conditions (timedelta, Template...);
+    # options are stored as JSON, so turn them back into config values.
+    user_input[CONF_OCCUPANCY] = json_safe(conditions)
     return user_input
+
+
+def json_safe(value: Any) -> Any:
+    """Return parsed condition config as JSON-storable config."""
+    if isinstance(value, dict):
+        return {str(k): json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [json_safe(v) for v in value]
+    if isinstance(value, timedelta):
+        return str(value)
+    if isinstance(value, Template):
+        return value.template
+    if isinstance(value, (date, time)):  # datetime is a date
+        return value.isoformat()
+    return value
 
 
 CONFIG_FLOW = {
