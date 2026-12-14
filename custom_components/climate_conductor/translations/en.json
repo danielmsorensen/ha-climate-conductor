@@ -76,5 +76,40 @@
         "reconfigure_successful": "Room updated."
       }
     }
+  },
+  "entity": {
+    "select": {
+      "mode": {
+        "name": "Mode",
+        "state": {
+          "off": "Off",
+          "watch": "Watch",
+          "active": "Active"
+        }
+      }
+    },
+    "datetime": {
+      "away_until": {
+        "name": "Away until"
+      }
+    },
+    "number": {
+      "preheat_cap": {
+        "name": "Preheat cap"
+      }
+    },
+    "binary_sensor": {
+      "occupied": {
+        "name": "Occupied"
+      }
+    },
+    "sensor": {
+      "active_rules": {
+        "name": "Active rules"
+      },
+      "desired": {
+        "name": "Desired temperature"
+      }
+    }
   }
 }

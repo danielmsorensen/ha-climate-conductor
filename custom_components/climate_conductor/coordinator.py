@@ -42,7 +42,7 @@ from .const import (
     SUBENTRY_ROOM,
 )
 from .inputs import collect_script_rules, is_flaky, read_room, read_rows
-from .planner import Plan, PlanInput, Value, plan
+from .planner import Plan, PlanInput, RoomReading, Value, plan
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -75,6 +75,8 @@ class Conductor:
         self.plan: Plan | None = None
         self.occupied: bool | None = None
         self.errors: list[str] = []
+        self.readings: dict[str, RoomReading] = {}
+        self.next_change_at: datetime | None = None
         self.context = Context()
         self._listeners: list[Callable[[], None]] = []
         self._unsubs: list[CALLBACK_TYPE] = []
@@ -206,13 +208,14 @@ class Conductor:
         rooms = [room for room in self.rooms if room in columns]
         self.occupied = self._checker(None) if self._checker else True
         now = dt_util.now()
+        self.readings = {r: read_room(self.hass, self.rooms[r]) for r in rooms}
         result = plan(
             PlanInput(
                 now=now.hour * 60 + now.minute,
                 rules=rules,
                 rows=data,
                 rooms=rooms,
-                readings={r: read_room(self.hass, self.rooms[r]) for r in rooms},
+                readings=self.readings,
                 occupied=self.occupied,
                 away_in=self._away_in(now),
                 cap=self.cap,
@@ -239,9 +242,11 @@ class Conductor:
         if self._timer:
             self._timer()
             self._timer = None
+        self.next_change_at = None
         if minutes is None:
             return
         at = now.replace(second=0, microsecond=0) + timedelta(minutes=minutes)
+        self.next_change_at = at
         self._timer = async_track_point_in_time(self.hass, self._on_timer, at)
 
     async def _apply(self, result: Plan) -> None:
