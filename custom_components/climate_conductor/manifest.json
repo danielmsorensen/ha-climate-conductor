@@ -1,0 +1,13 @@
+{
+  "domain": "climate_conductor",
+  "name": "Climate Conductor",
+  "after_dependencies": ["script", "matrix_helper", "better_thermostat"],
+  "codeowners": ["@danielmsorensen"],
+  "config_flow": true,
+  "dependencies": [],
+  "documentation": "https://github.com/danielmsorensen/ha-climate-conductor",
+  "integration_type": "service",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/danielmsorensen/ha-climate-conductor/issues",
+  "version": "0.1.0"
+}

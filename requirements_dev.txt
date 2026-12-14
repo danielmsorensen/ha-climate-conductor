@@ -1,0 +1,4 @@
+-r requirements_lint.txt
+colorlog==6.12.0
+# Pins the matching homeassistant release; keep it in step with hacs.json.
+pytest-homeassistant==2026.11.0b6
