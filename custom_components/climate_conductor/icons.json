@@ -8,7 +8,9 @@
           "watch": "mdi:eye",
           "active": "mdi:play"
         }
-      }
+      },
+      "today": { "default": "mdi:calendar-today" },
+      "tomorrow": { "default": "mdi:calendar-arrow-right" }
     },
     "switch": {
       "away": {
@@ -26,5 +28,8 @@
       "active_rules": { "default": "mdi:format-list-numbered" },
       "desired": { "default": "mdi:thermometer-auto" }
     }
+  },
+  "services": {
+    "set_day_type": { "service": "mdi:calendar-edit" }
   }
 }

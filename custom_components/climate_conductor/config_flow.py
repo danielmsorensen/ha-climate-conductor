@@ -25,6 +25,11 @@ from .const import (
     CONF_AREA,
     CONF_AWAY_CALENDAR,
     CONF_CLIMATES,
+    CONF_DAY_CALENDAR,
+    CONF_DAY_TYPES,
+    CONF_DAY_WEEKEND,
+    CONF_DAY_WFH,
+    CONF_DAY_WORKDAY,
     CONF_FALLBACK_RATE,
     CONF_HOLD,
     CONF_MARGIN,
@@ -33,14 +38,20 @@ from .const import (
     CONF_OCCUPANCY,
     CONF_RETURN_HOLD,
     CONF_RULE_LABEL,
+    CONF_STILL_HOME,
+    CONF_STILL_HOME_TIME,
     CONF_WATCH,
+    CONF_WEEKEND_DAYS,
+    CONF_WFH_DAYS,
     DEFAULT_FALLBACK_RATE,
     DEFAULT_HOLD,
     DEFAULT_MARGIN,
     DEFAULT_RETURN_HOLD,
+    DEFAULT_STILL_HOME_TIME,
     DOMAIN,
     SUBENTRY_ROOM,
 )
+from .daytype import WEEKDAYS, DayConfig
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -125,10 +136,37 @@ CONFIG_FLOW = {
         validate_user_input=_validate,
     )
 }
+_DAYS = DayConfig()
+_WEEKDAYS = selector.SelectSelector(
+    selector.SelectSelectorConfig(
+        options=list(WEEKDAYS), multiple=True, translation_key="weekday"
+    )
+)
+DAYS_SCHEMA = {
+    vol.Optional(CONF_DAY_TYPES, default=list(_DAYS.types)): selector.TextSelector(
+        selector.TextSelectorConfig(multiple=True)
+    ),
+    vol.Optional(CONF_DAY_WORKDAY, default=_DAYS.workday): selector.TextSelector(),
+    vol.Optional(CONF_DAY_WFH, default=_DAYS.wfh): selector.TextSelector(),
+    vol.Optional(CONF_DAY_WEEKEND, default=_DAYS.weekend): selector.TextSelector(),
+    vol.Optional(CONF_WFH_DAYS, default=["tue", "fri"]): _WEEKDAYS,
+    vol.Optional(CONF_WEEKEND_DAYS, default=["sat", "sun"]): _WEEKDAYS,
+    vol.Optional(CONF_DAY_CALENDAR): selector.EntitySelector(
+        selector.EntitySelectorConfig(domain="calendar")
+    ),
+    vol.Optional(CONF_STILL_HOME, default=[]): selector.EntitySelector(
+        selector.EntitySelectorConfig(domain="person", multiple=True)
+    ),
+    vol.Optional(
+        CONF_STILL_HOME_TIME, default=DEFAULT_STILL_HOME_TIME
+    ): selector.TimeSelector(),
+}
+
 OPTIONS_FLOW = {
     "init": SchemaFlowFormStep(
-        vol.Schema(SETTINGS_SCHEMA), validate_user_input=_validate
-    )
+        vol.Schema(SETTINGS_SCHEMA), validate_user_input=_validate, next_step="days"
+    ),
+    "days": SchemaFlowFormStep(vol.Schema(DAYS_SCHEMA)),
 }
 
 

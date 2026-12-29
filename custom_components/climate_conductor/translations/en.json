@@ -51,10 +51,42 @@
           "return_hold": "Return hold",
           "notify_unoccupied": "Notify when heating an empty house"
         }
+      },
+      "days": {
+        "title": "Day types",
+        "description": "Sets the Today and Tomorrow selects. A calendar event titled with a day type wins (shortest event first), then the weekday defaults. A pick by hand sticks for that day.",
+        "data": {
+          "day_types": "Day types",
+          "day_workday": "Workday type",
+          "day_wfh": "WFH type",
+          "day_weekend": "Weekend type",
+          "wfh_days": "WFH days",
+          "weekend_days": "Weekend days",
+          "day_calendar": "Day calendar",
+          "still_home": "Still home → WFH",
+          "still_home_time": "Still home check time"
+        },
+        "data_description": {
+          "day_calendar": "Events titled with a day type set those days. Set day type adds events here.",
+          "still_home": "If any of these people is home at the check time on a workday, today becomes WFH."
+        }
       }
     },
     "error": {
       "invalid_condition": "An occupancy condition is invalid."
+    }
+  },
+  "selector": {
+    "weekday": {
+      "options": {
+        "mon": "Monday",
+        "tue": "Tuesday",
+        "wed": "Wednesday",
+        "thu": "Thursday",
+        "fri": "Friday",
+        "sat": "Saturday",
+        "sun": "Sunday"
+      }
     }
   },
   "config_subentries": {
@@ -95,6 +127,12 @@
           "watch": "Watch",
           "active": "Active"
         }
+      },
+      "today": {
+        "name": "Today"
+      },
+      "tomorrow": {
+        "name": "Tomorrow"
       }
     },
     "switch": {
@@ -123,6 +161,30 @@
       },
       "desired": {
         "name": "Desired temperature"
+      }
+    }
+  },
+  "services": {
+    "set_day_type": {
+      "name": "Set day type",
+      "description": "Sets the day type for a day or range. Adds an all-day event to the day calendar if there is one; otherwise the days are kept as picks.",
+      "fields": {
+        "config_entry_id": {
+          "name": "System",
+          "description": "Needed only with more than one system."
+        },
+        "type": {
+          "name": "Day type",
+          "description": "One of the system's day types (any case)."
+        },
+        "first_day": {
+          "name": "First day",
+          "description": "Default today."
+        },
+        "last_day": {
+          "name": "Last day",
+          "description": "Default the first day."
+        }
       }
     }
   }

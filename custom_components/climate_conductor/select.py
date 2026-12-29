@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
     from . import ConductorEntry
+    from .coordinator import Conductor
 
 
 async def async_setup_entry(
@@ -23,7 +24,34 @@ async def async_setup_entry(
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Add the mode select."""
-    async_add_entities([ModeSelect(entry.runtime_data, "mode")])
+    conductor = entry.runtime_data
+    async_add_entities(
+        [
+            ModeSelect(conductor, "mode"),
+            DaySelect(conductor, "today", 0),
+            DaySelect(conductor, "tomorrow", 1),
+        ]
+    )
+
+
+class DaySelect(ConductorEntity, SelectEntity):
+    """Today's or tomorrow's day type; a pick sticks for that day."""
+
+    def __init__(self, conductor: Conductor, key: str, offset: int) -> None:
+        """Bind to day offset 0 (today) or 1 (tomorrow)."""
+        super().__init__(conductor, key)
+        self._offset = offset
+        self._attr_options = conductor.days.options
+
+    @property
+    def current_option(self) -> str | None:
+        """Current day type."""
+        days = self.conductor.days
+        return days.tomorrow if self._offset else days.today
+
+    async def async_select_option(self, option: str) -> None:
+        """Pick a day type by hand."""
+        self.conductor.days.pick(self._offset, option)
 
 
 class ModeSelect(ConductorEntity, SelectEntity, RestoreEntity):

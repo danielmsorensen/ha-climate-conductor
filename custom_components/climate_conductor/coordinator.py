@@ -54,6 +54,7 @@ from .const import (
     STORAGE_VERSION,
     SUBENTRY_ROOM,
 )
+from .days import DayKeeper
 from .inputs import (
     collect_script_rules,
     drifted,
@@ -135,6 +136,7 @@ class Conductor:
         self._store: Store[dict[str, Any]] = Store(
             hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}"
         )
+        self.days = DayKeeper(hass, entry, self._on_day_change)
         self._debouncer = Debouncer(
             hass, LOGGER, cooldown=COOLDOWN, immediate=True, function=self._run
         )
@@ -217,6 +219,7 @@ class Conductor:
         persistent_notification.async_dismiss(
             self.hass, f"{self.notification_id}_heating"
         )
+        await self.days.async_stop()
         self._debouncer.async_shutdown()
 
     # Away
@@ -365,6 +368,14 @@ class Conductor:
             return
         self._rules_stale = True
         self._spawn(self.async_request())
+
+    @callback
+    def _on_day_change(self) -> None:
+        # Write the day selects first: rule scripts read their states.
+        self._notify()
+        self._rules_stale = True
+        if self._started:  # before that, the startup run covers it
+            self._spawn(self.async_request())
 
     @callback
     def _on_rules_input(self, _event: Event[EventStateChangedData]) -> None:
