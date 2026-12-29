@@ -1,0 +1,17 @@
+set_day_type:
+  fields:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: climate_conductor
+    type:
+      required: true
+      example: Holiday
+      selector:
+        text:
+    first_day:
+      selector:
+        date:
+    last_day:
+      selector:
+        date:

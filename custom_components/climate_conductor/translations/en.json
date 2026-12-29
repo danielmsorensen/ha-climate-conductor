@@ -95,6 +95,12 @@
           "watch": "Watch",
           "active": "Active"
         }
+      },
+      "today": {
+        "name": "Today"
+      },
+      "tomorrow": {
+        "name": "Tomorrow"
       }
     },
     "switch": {
@@ -123,6 +129,30 @@
       },
       "desired": {
         "name": "Desired temperature"
+      }
+    }
+  },
+  "services": {
+    "set_day_type": {
+      "name": "Set day type",
+      "description": "Sets the day type for a day or range. Adds an all-day event to the day calendar if there is one; otherwise the days are kept as picks.",
+      "fields": {
+        "config_entry_id": {
+          "name": "System",
+          "description": "Needed only with more than one system."
+        },
+        "type": {
+          "name": "Day type",
+          "description": "One of the system's day types (any case)."
+        },
+        "first_day": {
+          "name": "First day",
+          "description": "Default today."
+        },
+        "last_day": {
+          "name": "Last day",
+          "description": "Default the first day."
+        }
       }
     }
   }
