@@ -10,12 +10,19 @@ from pytest_homeassistant.common import MockConfigEntry
 from custom_components.climate_conductor.const import (
     CONF_AREA,
     CONF_CLIMATES,
+    CONF_DAY_CALENDAR,
+    CONF_DAY_TYPES,
+    CONF_DAY_WFH,
+    CONF_DAY_WORKDAY,
     CONF_FALLBACK_RATE,
     CONF_HOLD,
     CONF_MARGIN,
     CONF_MATRIX,
     CONF_OCCUPANCY,
     CONF_RULE_LABEL,
+    CONF_STILL_HOME,
+    CONF_STILL_HOME_TIME,
+    CONF_WFH_DAYS,
     DOMAIN,
     SUBENTRY_ROOM,
 )
@@ -70,8 +77,43 @@ async def test_options_flow_updates(hass, system_entry):
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], {CONF_MATRIX: MATRIX, CONF_RULE_LABEL: LABEL, CONF_HOLD: 90}
     )
+    assert result["step_id"] == "days"
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {})
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert system_entry.options[CONF_HOLD] == 90
+    assert system_entry.options[CONF_DAY_TYPES] == [
+        "Workday",
+        "WFH",
+        "Weekend",
+        "Holiday",
+    ]
+    assert system_entry.options[CONF_WFH_DAYS] == ["tue", "fri"]
+
+
+async def test_options_flow_days(hass, system_entry):
+    system_entry.add_to_hass(hass)
+    result = await hass.config_entries.options.async_init(system_entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_MATRIX: MATRIX, CONF_RULE_LABEL: LABEL}
+    )
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {
+            CONF_DAY_TYPES: ["Office", "Home"],
+            CONF_DAY_WORKDAY: "Office",
+            CONF_DAY_WFH: "Home",
+            CONF_WFH_DAYS: [],
+            CONF_DAY_CALENDAR: "calendar.days",
+            CONF_STILL_HOME: ["person.a"],
+            CONF_STILL_HOME_TIME: "07:30:00",
+        },
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    opts = system_entry.options
+    assert opts[CONF_DAY_TYPES] == ["Office", "Home"]
+    assert opts[CONF_DAY_CALENDAR] == "calendar.days"
+    assert opts[CONF_STILL_HOME_TIME] == "07:30:00"
+    assert opts[CONF_WFH_DAYS] == []
 
 
 def _area_with_climates(hass):

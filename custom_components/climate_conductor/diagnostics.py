@@ -30,6 +30,7 @@ async def async_get_config_entry_diagnostics(
         "return_until": conductor.return_until.isoformat()
         if conductor.return_until
         else None,
+        "days": {"today": conductor.days.today, "tomorrow": conductor.days.tomorrow},
         "cap": conductor.cap,
         "plan": {
             "rooms": {room: asdict(p) for room, p in plan.rooms.items()},

@@ -8,7 +8,7 @@ HA custom integration (domain `climate_conductor`). Orchestrator over existing `
 - Shareable: HACS custom repo first, Marketplace later. Works without Matrix Helper.
 
 ## Non-goals
-- Own thermostat/PID; boiler relay control; hot water; day types (stay in `day_type` blueprint); custom card (v1).
+- Own thermostat/PID; boiler relay control; hot water; custom card (v1).
 
 ## Structure
 - Config entry = one **System** (heat source + rooms + rules).
