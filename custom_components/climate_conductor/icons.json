@@ -10,6 +10,12 @@
         }
       }
     },
+    "switch": {
+      "away": {
+        "default": "mdi:home-export-outline",
+        "state": { "off": "mdi:home" }
+      }
+    },
     "datetime": {
       "away_until": { "default": "mdi:home-import-outline" }
     },

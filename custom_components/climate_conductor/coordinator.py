@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import math
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.components import persistent_notification
-from homeassistant.const import CONF_NAME, STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.const import CONF_NAME, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import CALLBACK_TYPE, Context, Event, callback
 from homeassistant.helpers import condition
 from homeassistant.helpers.debounce import Debouncer
@@ -23,18 +24,21 @@ from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_AREA,
+    CONF_AWAY_CALENDAR,
     CONF_CLIMATES,
     CONF_FALLBACK_RATE,
     CONF_HOLD,
     CONF_MARGIN,
     CONF_MATRIX,
     CONF_OCCUPANCY,
+    CONF_RETURN_HOLD,
     CONF_RULE_LABEL,
     CONF_WATCH,
     DEFAULT_CAP,
     DEFAULT_FALLBACK_RATE,
     DEFAULT_HOLD,
     DEFAULT_MARGIN,
+    DEFAULT_RETURN_HOLD,
     DOMAIN,
     LOGGER,
     MODE_ACTIVE,
@@ -62,6 +66,7 @@ if TYPE_CHECKING:
 TICK = timedelta(minutes=5)
 COOLDOWN = 5  # seconds between event-driven evaluations
 DRIFT_CHECK = 30  # seconds after a write to check it stuck
+AWAY_SETTLE = 20  # seconds an away-until edit waits for the next field edit
 
 
 class Conductor:
@@ -79,7 +84,12 @@ class Conductor:
             if sub.subentry_type == SUBENTRY_ROOM
         }
         self.mode: str = MODE_WATCH
+        self.away_on = False
         self.away_until: datetime | None = None
+        self.away = False  # effective: Away on (or calendar) and nobody home
+        self.return_until: datetime | None = None
+        self._away_timer: CALLBACK_TYPE | None = None
+        self._settle: CALLBACK_TYPE | None = None
         self.cap: float = DEFAULT_CAP
         self.plan: Plan | None = None
         self.occupied: bool | None = None
@@ -125,6 +135,8 @@ class Conductor:
         stored = await self._store.async_load() or {}
         self._sent = stored.get("sent", {})
         self._flaky = stored.get("flaky", True)
+        if until := stored.get("return_until"):
+            self.return_until = dt_util.parse_datetime(until)
 
         conditions = self.options.get(CONF_OCCUPANCY) or []
         occupancy_entities: set[str] = set()
@@ -161,6 +173,12 @@ class Conductor:
                 async_track_state_change_event(self.hass, climates, self._on_reading)
             )
         self._unsubs.append(async_track_time_interval(self.hass, self._on_tick, TICK))
+        if calendar := self.options.get(CONF_AWAY_CALENDAR):
+            self._unsubs.append(
+                async_track_state_change_event(self.hass, [calendar], self._on_calendar)
+            )
+        # Away may have ended while Home Assistant was down.
+        self._start_away_timer(expire_past=True)
         self._unsubs.append(async_at_started(self.hass, self._on_started))
 
     async def async_stop(self) -> None:
@@ -170,10 +188,111 @@ class Conductor:
             unsub()
         self._unsubs.clear()
         self._cancel_timer()
-        if self._drift_unsub:
-            self._drift_unsub()
-            self._drift_unsub = None
+        for unsub in (self._drift_unsub, self._away_timer, self._settle):
+            if unsub:
+                unsub()
+        self._drift_unsub = self._away_timer = self._settle = None
         self._debouncer.async_shutdown()
+
+    # Away
+
+    async def async_set_away(self, on: bool) -> None:  # noqa: FBT001
+        """Turn Away on or off by hand."""
+        self.away_on = on
+        if not on:
+            self.return_until = None
+        self._start_away_timer()
+        await self.async_refresh()
+
+    async def async_set_away_until(self, value: datetime) -> None:
+        """Set the return time; while Away is on, apply once edits settle."""
+        self.away_until = value
+        self._start_away_timer()
+        if self._settle:
+            self._settle()
+            self._settle = None
+        if self.away_on and not self._stopped:
+            self._settle = async_call_later(self.hass, AWAY_SETTLE, self._on_settled)
+        else:
+            self._notify()
+
+    @callback
+    def _on_settled(self, _now: datetime) -> None:
+        self._settle = None
+        self._spawn(self.async_refresh())
+
+    def _start_away_timer(self, *, expire_past: bool = False) -> None:
+        """Turn Away off at the return time. A past time set by hand is ignored."""
+        if self._away_timer:
+            self._away_timer()
+            self._away_timer = None
+        if not self.away_on or self.away_until is None or self._stopped:
+            return
+        if self.away_until > dt_util.now():
+            self._away_timer = async_track_point_in_time(
+                self.hass, self._on_away_end, self.away_until
+            )
+        elif expire_past:
+            self._end_away(self.away_until)
+
+    @callback
+    def _on_away_end(self, _now: datetime) -> None:
+        self._away_timer = None
+        if self.away_until is not None:
+            self._end_away(self.away_until)
+        self._spawn(self.async_refresh())
+
+    def _end_away(self, returned: datetime) -> None:
+        self.away_on = False
+        hold = int(self.options.get(CONF_RETURN_HOLD, DEFAULT_RETURN_HOLD))
+        if hold and not self._is_occupied():
+            self.return_until = returned + timedelta(minutes=hold)
+
+    @callback
+    def _on_calendar(self, event: Event[EventStateChangedData]) -> None:
+        old, new = event.data["old_state"], event.data["new_state"]
+        if (
+            old is not None
+            and old.state == STATE_ON
+            and (new is None or new.state != STATE_ON)
+        ):
+            self._end_away(dt_util.now())
+        self._spawn(self.async_request())
+
+    def _calendar_away(self) -> tuple[bool, datetime | None]:
+        calendar = self.options.get(CONF_AWAY_CALENDAR)
+        state = self.hass.states.get(calendar) if calendar else None
+        if state is None or state.state != STATE_ON:
+            return False, None
+        end = dt_util.parse_datetime(str(state.attributes.get("end_time") or ""))
+        if end is not None and end.tzinfo is None:
+            end = end.replace(tzinfo=dt_util.get_default_time_zone())
+        return True, end
+
+    def _is_occupied(self) -> bool:
+        if self._occupancy_error:
+            return False  # fail safe: don't heat a maybe-empty house
+        return self._checker(None) if self._checker else True
+
+    def _away_inputs(self, now: datetime) -> tuple[int | None, int | None]:
+        """Set self.away; return (minutes to the return, minutes of return hold)."""
+        cal_on, cal_end = self._calendar_away()
+        returns: list[datetime | None] = []
+        if self.away_on:
+            returns.append(self.away_until)
+        if cal_on:
+            returns.append(cal_end)
+        self.away = bool(returns) and not self.occupied
+        until = next((r for r in returns if r is not None and r > now), None)
+        if self.return_until is not None and (
+            self.occupied or self.return_until <= now
+        ):
+            self.return_until = None
+        return _minutes(now, until), _minutes(now, self.return_until)
+
+    def _notify(self) -> None:
+        for cb in list(self._listeners):
+            cb()
 
     def _spawn(self, coro: Coroutine[Any, Any, None]) -> None:
         if self._stopped:
@@ -264,12 +383,19 @@ class Conductor:
             if room not in columns
         ]
         rooms = [room for room in self.rooms if room in columns]
-        if self._occupancy_error:
-            self.occupied = False  # fail safe: don't heat a maybe-empty house
-        else:
-            self.occupied = self._checker(None) if self._checker else True
+        was_occupied = self.occupied
+        self.occupied = self._is_occupied()
+        if self.occupied and was_occupied is False:
+            # Someone is home: Away and any return hold are over.
+            self.away_on = False
+            self._start_away_timer()
         now = dt_util.now()
+        returned = self.return_until
+        away_in, return_in = self._away_inputs(now)
+        if self.return_until != returned:
+            await self._store.async_save(self._stored())
         self.readings = {r: read_room(self.hass, self.rooms[r]) for r in rooms}
+        previous = self.plan.rooms if self.plan else {}
         result = plan(
             PlanInput(
                 now=now.hour * 60 + now.minute,
@@ -278,13 +404,20 @@ class Conductor:
                 rooms=rooms,
                 readings=self.readings,
                 occupied=self.occupied,
-                away_in=self._away_in(now),
+                away_in=away_in,
                 cap=self.cap,
                 margin=float(self.options.get(CONF_MARGIN, DEFAULT_MARGIN)),
                 fallback_rate=float(
                     self.options.get(CONF_FALLBACK_RATE, DEFAULT_FALLBACK_RATE)
                 ),
                 hold=int(self.options.get(CONF_HOLD, DEFAULT_HOLD)),
+                away=self.away,
+                return_in=return_in,
+                latched=frozenset(
+                    (room, p.rule)
+                    for room, p in previous.items()
+                    if p.reason in ("preheat", "away") and p.rule
+                ),
             )
         )
         self.plan = result
@@ -293,12 +426,6 @@ class Conductor:
             await self._apply(result)
         if not self._stopped:
             self._report(errors + result.errors)
-
-    def _away_in(self, now: datetime) -> int | None:
-        if self.away_until is None:
-            return None
-        minutes = round((self.away_until - now).total_seconds() / 60)
-        return minutes if minutes > 0 else None
 
     def _cancel_timer(self) -> None:
         if self._timer:
@@ -389,7 +516,11 @@ class Conductor:
                 await self._write(room, value)
 
     def _stored(self) -> dict[str, Any]:
-        return {"sent": self._sent, "flaky": self._flaky}
+        return {
+            "sent": self._sent,
+            "flaky": self._flaky,
+            "return_until": self.return_until.isoformat() if self.return_until else None,
+        }
 
     def _report(self, errors: list[str]) -> None:
         self.errors = errors
@@ -404,3 +535,10 @@ class Conductor:
             persistent_notification.async_dismiss(self.hass, self.notification_id)
         for cb in list(self._listeners):
             cb()
+
+
+def _minutes(now: datetime, until: datetime | None) -> int | None:
+    """Whole minutes until `until`, rounded up so it never flips early."""
+    if until is None or until <= now:
+        return None
+    return math.ceil((until - now).total_seconds() / 60)
