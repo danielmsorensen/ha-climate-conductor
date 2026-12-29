@@ -22,8 +22,13 @@ async def async_get_config_entry_diagnostics(
         "options": dict(entry.options),
         "rooms": conductor.rooms,
         "occupied": conductor.occupied,
+        "away_on": conductor.away_on,
+        "away": conductor.away,
         "away_until": conductor.away_until.isoformat()
         if conductor.away_until
+        else None,
+        "return_until": conductor.return_until.isoformat()
+        if conductor.return_until
         else None,
         "cap": conductor.cap,
         "plan": {

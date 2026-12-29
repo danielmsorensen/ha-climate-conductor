@@ -105,7 +105,7 @@ def read_room(hass: HomeAssistant, climates: list[str]) -> RoomReading:
 
 
 def drifted(hass: HomeAssistant, climates: list[str], value: float | str) -> bool:
-    """Return whether a thermostat no longer shows what was sent, unless a user changed it."""
+    """Return whether a thermostat lost what was sent, not by a user."""
     for entity_id in climates:
         state = hass.states.get(entity_id)
         if (

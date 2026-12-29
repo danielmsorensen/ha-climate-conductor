@@ -85,6 +85,7 @@ class Conductor:
             if sub.subentry_type == SUBENTRY_ROOM
         }
         self.mode: str = MODE_WATCH
+        self.device_id: str | None = None
         self.away_on = False
         self.away_until: datetime | None = None
         self.away = False  # effective: Away on (or calendar) and nobody home
@@ -511,7 +512,7 @@ class Conductor:
         self._spawn(self._check_drift())
 
     async def _check_drift(self) -> None:
-        """Resend once if a thermostat reverted a write (e.g. a TRV restoring its own setpoint)."""
+        """Resend once if a thermostat reverted a write (TRV restoring its own)."""
         rooms, self._drift_rooms = self._drift_rooms, {}
         if self.mode != MODE_ACTIVE or self.plan is None:
             return
@@ -529,7 +530,9 @@ class Conductor:
         return {
             "sent": self._sent,
             "flaky": self._flaky,
-            "return_until": self.return_until.isoformat() if self.return_until else None,
+            "return_until": self.return_until.isoformat()
+            if self.return_until
+            else None,
         }
 
     def _notify_heating(self, result: Plan) -> None:
