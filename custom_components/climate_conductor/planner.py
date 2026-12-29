@@ -17,7 +17,7 @@ DAY = 1440
 
 type Value = float | Literal["off"]
 type Occupancy = Literal["required", "hold", "always"]
-type Reason = Literal["window", "preheat", "hold", "away", "none"]
+type Reason = Literal["window", "preheat", "hold", "away", "return", "none"]
 
 
 @dataclass(frozen=True)
@@ -53,11 +53,14 @@ class PlanInput:
     rooms: list[str]
     readings: dict[str, RoomReading]
     occupied: bool
-    away_in: int | None  # minutes until away-until, None if unset/past
+    away_in: int | None  # minutes until the return, None if unknown
     cap: float
     margin: float
     fallback_rate: float  # min/°C
     hold: int
+    away: bool = False  # nobody home and Away on: only preheat for the return
+    return_in: int | None = None  # minutes left acting occupied after a return
+    latched: frozenset[tuple[str, str]] = frozenset()  # (room, rule) preheating
 
 
 @dataclass(frozen=True)
@@ -106,8 +109,11 @@ def _lead(inp: PlanInput, room: str, val: Value) -> float:
 def plan(inp: PlanInput) -> Plan:  # noqa: PLR0912, PLR0915
     """Compute the desired value of every room."""
     now = inp.now
-    away = not inp.occupied and inp.away_in is not None and 0 < inp.away_in <= DAY
-    at = (now + (inp.away_in or 0)) % DAY
+    away = inp.away
+    away_in = inp.away_in if away and inp.away_in and inp.away_in > 0 else None
+    returning = inp.return_in is not None and inp.return_in > 0 and not away
+    occupied = inp.occupied or returning
+    at = (now + (away_in or 0)) % DAY
     chosen: dict[str, RoomPlan] = {}
     active: list[str] = []
     errors: list[str] = []
@@ -126,9 +132,10 @@ def plan(inp: PlanInput) -> Plan:  # noqa: PLR0912, PLR0915
         since = (now - r.start) % DAY
         always = r.occupancy == "always"
         held = r.occupancy == "hold" and not away
-        on_now = inwin and (always or inp.occupied or (held and since < inp.hold))
-        may_pre = r.preheat and not inwin and (always or inp.occupied or held)
-        away_pre = away and not always and at_in
+        hold_on = held and since < inp.hold
+        on_now = not away and inwin and (always or occupied or hold_on)
+        may_pre = not away and r.preheat and not inwin and (always or occupied or held)
+        away_pre = away_in is not None and at_in
 
         used = False
         for room, cell in row.items():
@@ -136,14 +143,27 @@ def plan(inp: PlanInput) -> Plan:  # noqa: PLR0912, PLR0915
                 continue
             val: Value = "off" if cell <= 0 else float(cell)
             lead = _lead(inp, room, val)
+            # Once preheating, keep going: lead shrinks as the room warms.
+            latched = (room, r.name) in inp.latched
             if may_pre and until_start > lead:
                 candidates.append(until_start - lead)
+            if away_pre and away_in is not None and away_in > lead:
+                candidates.append(away_in - lead)
             reason: Reason | None = None
             if on_now:
-                reason = "hold" if held and not inp.occupied else "window"
-            elif may_pre and until_start <= lead:
+                if always or inp.occupied:
+                    reason = "window"
+                else:
+                    reason = "hold" if hold_on else "return"
+            elif may_pre and (
+                until_start <= lead or (latched and until_start <= inp.cap)
+            ):
                 reason = "preheat"
-            elif away_pre and inp.away_in is not None and inp.away_in <= lead:
+            elif (
+                away_pre
+                and away_in is not None
+                and (away_in <= lead or (latched and away_in <= inp.cap))
+            ):
                 reason = "away"
             if reason is not None:
                 chosen[room] = RoomPlan(val, r.name, reason)
@@ -152,13 +172,15 @@ def plan(inp: PlanInput) -> Plan:  # noqa: PLR0912, PLR0915
         if r.start != r.end:
             candidates.append(until_start)
             candidates.append((r.end - now) % DAY)
-        if on_now and held and not inp.occupied:
+        if on_now and hold_on and not occupied:
             candidates.append(inp.hold - since)
         if used:
             active.append(r.name)
 
-    if away and inp.away_in is not None:
-        candidates.append(inp.away_in)
+    if away_in is not None:
+        candidates.append(away_in)
+    if returning and inp.return_in is not None:
+        candidates.append(inp.return_in)
 
     rooms = {
         room: chosen.get(room, RoomPlan("off", None, "none")) for room in inp.rooms
