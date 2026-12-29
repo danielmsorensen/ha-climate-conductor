@@ -30,6 +30,7 @@ from .const import (
     CONF_HOLD,
     CONF_MARGIN,
     CONF_MATRIX,
+    CONF_NOTIFY,
     CONF_OCCUPANCY,
     CONF_RETURN_HOLD,
     CONF_RULE_LABEL,
@@ -54,7 +55,7 @@ from .inputs import (
     read_room,
     read_rows,
 )
-from .planner import Plan, PlanInput, RoomReading, Rule, Value, plan
+from .planner import Plan, PlanInput, RoomPlan, RoomReading, Rule, Value, plan
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine
@@ -88,6 +89,13 @@ class Conductor:
         self.away_until: datetime | None = None
         self.away = False  # effective: Away on (or calendar) and nobody home
         self.return_until: datetime | None = None
+        self.return_at: datetime | None = None  # when Away expects someone back
+        self.titles = {
+            sub.data[CONF_AREA]: sub.title
+            for sub in entry.subentries.values()
+            if sub.subentry_type == SUBENTRY_ROOM
+        }
+        self._heating_note: str | None = None
         self._away_timer: CALLBACK_TYPE | None = None
         self._settle: CALLBACK_TYPE | None = None
         self.cap: float = DEFAULT_CAP
@@ -284,6 +292,7 @@ class Conductor:
             returns.append(cal_end)
         self.away = bool(returns) and not self.occupied
         until = next((r for r in returns if r is not None and r > now), None)
+        self.return_at = until
         if self.return_until is not None and (
             self.occupied or self.return_until <= now
         ):
@@ -425,6 +434,7 @@ class Conductor:
         if self.mode == MODE_ACTIVE:
             await self._apply(result)
         if not self._stopped:
+            self._notify_heating(result)
             self._report(errors + result.errors)
 
     def _cancel_timer(self) -> None:
@@ -521,6 +531,49 @@ class Conductor:
             "flaky": self._flaky,
             "return_until": self.return_until.isoformat() if self.return_until else None,
         }
+
+    def _notify_heating(self, result: Plan) -> None:
+        """Keep a notification listing rooms heated while nobody is home."""
+        lines: list[str] = []
+        if (
+            self.options.get(CONF_NOTIFY)
+            and self.mode == MODE_ACTIVE
+            and self.occupied is False
+        ):
+            for room, p in result.rooms.items():
+                if p.value == "off":
+                    continue
+                lines.append(
+                    f"{self.titles.get(room, room)}: {p.value:g} °C, {self._why(p)}"
+                )
+        message = "\n".join(lines) or None
+        if message == self._heating_note:
+            return
+        self._heating_note = message
+        note_id = f"{self.notification_id}_heating"
+        if message is None:
+            persistent_notification.async_dismiss(self.hass, note_id)
+        else:
+            persistent_notification.async_create(
+                self.hass,
+                message,
+                title=f"{self.name}: heating with nobody home",
+                notification_id=note_id,
+            )
+
+    def _why(self, p: RoomPlan) -> str:
+        def hhmm(when: datetime | None) -> str:
+            return dt_util.as_local(when).strftime("%H:%M") if when else "?"
+
+        if p.reason == "away":
+            return f"preheating for return at {hhmm(self.return_at)}"
+        if p.reason == "return":
+            return f"keeping warm until {hhmm(self.return_until)}"
+        if p.reason == "preheat":
+            return f"preheating for {p.rule}"
+        if p.reason == "hold":
+            return f"{p.rule} (hold)"
+        return str(p.rule)
 
     def _report(self, errors: list[str]) -> None:
         self.errors = errors

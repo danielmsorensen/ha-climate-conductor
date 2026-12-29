@@ -1,9 +1,10 @@
 from datetime import timedelta
 
+from homeassistant.components import persistent_notification
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant.common import async_fire_time_changed
 
-from custom_components.climate_conductor.const import CONF_AWAY_CALENDAR
+from custom_components.climate_conductor.const import CONF_AWAY_CALENDAR, CONF_NOTIFY
 
 OCC = [{"condition": "state", "entity_id": "person.a", "state": "home"}]
 SWITCH = "switch.home_away"
@@ -122,3 +123,38 @@ async def test_away_calendar(hass, setup):
     await conductor.async_refresh()
     assert conductor.away is False
     assert conductor.plan.rooms["living"].reason == "return"
+
+
+def heating_note(hass, conductor):
+    notes = persistent_notification._async_get_or_create_notifications(hass)  # noqa: SLF001
+    return notes.get(f"climate_conductor_{conductor.entry.entry_id}_heating")
+
+
+async def test_notify_heating_empty_house(hass, setup):
+    start, _, freezer = setup
+    conductor = await start(occupancy=OCC, **{CONF_NOTIFY: True})
+    conductor.mode = "active"
+    await go_away(hass, conductor, 20)
+    note = heating_note(hass, conductor)
+    assert note is not None
+    assert note["message"] == "living: 21 °C, preheating for return at 10:20"
+    hass.states.async_set("person.a", "home")
+    await tick(hass, freezer, 6)
+    assert heating_note(hass, conductor) is None
+
+
+async def test_notify_return_hold(hass, setup):
+    start, _, freezer = setup
+    conductor = await start(occupancy=OCC, **{CONF_NOTIFY: True})
+    conductor.mode = "active"
+    await go_away(hass, conductor, 20)
+    await tick(hass, freezer, 21 * 60)
+    note = heating_note(hass, conductor)
+    assert note["message"] == "living: 21 °C, keeping warm until 11:20"
+
+
+async def test_no_notify_unless_enabled_and_active(hass, setup):
+    start, _, _ = setup
+    conductor = await start(occupancy=OCC, **{CONF_NOTIFY: True})
+    await go_away(hass, conductor, 20)  # Watch mode
+    assert heating_note(hass, conductor) is None
