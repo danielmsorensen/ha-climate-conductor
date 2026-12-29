@@ -3,7 +3,7 @@ from datetime import timedelta
 
 from homeassistant.components import persistent_notification
 from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
-from homeassistant.core import CoreState
+from homeassistant.core import Context, CoreState
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant.common import async_fire_time_changed
@@ -238,3 +238,77 @@ async def test_empty_matrix_no_writes(hass, setup):
     assert calls["set"] == []
     assert calls["off"] == []
     assert conductor.errors == ["Matrix unavailable"]
+
+
+async def tick(hass, freezer, seconds):
+    freezer.tick(timedelta(seconds=seconds))
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+
+
+async def test_recovered_thermostat_resent(hass, setup):
+    start, calls, freezer = setup
+    conductor = await start()
+    conductor.mode = "active"
+    await conductor.async_refresh(resend=True)
+    hass.states.async_set("climate.bedroom", "unavailable")
+    await tick(hass, freezer, 6)
+    offs = len(calls["off"])
+    # Comes back with its old setpoint: the integration must resend.
+    hass.states.async_set("climate.bedroom", "heat", {"temperature": 18})
+    await tick(hass, freezer, 6)
+    assert len(calls["off"]) == offs + 1
+    assert len(calls["set"]) == 1
+
+
+async def test_drift_after_write_resent_once(hass, setup):
+    start, calls, freezer = setup
+    conductor = await start()
+    conductor.mode = "active"
+    await conductor.async_refresh(resend=True)
+    # The thermostat takes the write, then jumps back to its own setpoint.
+    hass.states.async_set("climate.living", "heat", {"temperature": 18})
+    await tick(hass, freezer, 31)
+    assert [c.data["temperature"] for c in calls["set"]] == [21.0, 21.0]
+    await tick(hass, freezer, 31)
+    assert len(calls["set"]) == 2
+
+
+async def test_user_change_after_write_kept(hass, setup):
+    start, calls, freezer = setup
+    conductor = await start()
+    conductor.mode = "active"
+    await conductor.async_refresh(resend=True)
+    hass.states.async_set(
+        "climate.living", "heat", {"temperature": 18}, context=Context(user_id="u")
+    )
+    await tick(hass, freezer, 31)
+    assert len(calls["set"]) == 1
+
+
+async def test_each_write_has_own_context(hass, setup):
+    start, calls, _ = setup
+    conductor = await start()
+    conductor.mode = "active"
+    await conductor.async_refresh(resend=True)
+    set_matrix(hass, living=22)
+    await conductor.async_refresh()
+    first, second = calls["set"]
+    assert first.context.id != second.context.id
+
+
+async def test_user_change_then_other_update_kept(hass, setup):
+    start, calls, freezer = setup
+    conductor = await start()
+    conductor.mode = "active"
+    await conductor.async_refresh(resend=True)
+    hass.states.async_set(
+        "climate.living", "heat", {"temperature": 23}, context=Context(user_id="u")
+    )
+    await tick(hass, freezer, 6)
+    # A later reading carries a fresh context without a user.
+    hass.states.async_set(
+        "climate.living", "heat", {"temperature": 23, "current_temperature": 19.5}
+    )
+    await tick(hass, freezer, 25)
+    assert len(calls["set"]) == 1

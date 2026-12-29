@@ -29,7 +29,7 @@ async def async_setup_entry(
 
 
 class AwayUntil(ConductorEntity, DateTimeEntity, RestoreEntity):
-    """While nobody is home before this time, preheat for the return."""
+    """Return time while Away is on: preheat for it, then turn Away off."""
 
     @property
     def native_value(self) -> datetime | None:
@@ -44,7 +44,6 @@ class AwayUntil(ConductorEntity, DateTimeEntity, RestoreEntity):
             self.conductor.away_until = value
 
     async def async_set_value(self, value: datetime) -> None:
-        """Set away-until and re-evaluate."""
-        self.conductor.away_until = value
+        """Set away-until; it applies once edits settle."""
+        await self.conductor.async_set_away_until(value)
         self.async_write_ha_state()
-        await self.conductor.async_refresh()

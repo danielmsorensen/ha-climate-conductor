@@ -6,7 +6,9 @@ from typing import TYPE_CHECKING
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
+from homeassistant.helpers import device_registry as dr
 
+from .const import DOMAIN
 from .coordinator import Conductor
 
 if TYPE_CHECKING:
@@ -20,6 +22,7 @@ PLATFORMS: list[Platform] = [
     Platform.NUMBER,
     Platform.SELECT,
     Platform.SENSOR,
+    Platform.SWITCH,
 ]
 
 
@@ -27,6 +30,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConductorEntry) -> bool:
     """Set up a Climate Conductor system from a config entry."""
     conductor = Conductor(hass, entry)
     entry.runtime_data = conductor
+    # Created first, so room devices can link to it.
+    conductor.device_id = (
+        dr.async_get(hass)
+        .async_get_or_create(
+            config_entry_id=entry.entry_id,
+            identifiers={(DOMAIN, entry.entry_id)},
+            name=conductor.name,
+        )
+        .id
+    )
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     await conductor.async_start()
     entry.async_on_unload(entry.add_update_listener(_async_reload))

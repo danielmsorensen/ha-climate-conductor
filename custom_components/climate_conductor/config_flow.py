@@ -23,17 +23,21 @@ from homeassistant.helpers.template import Template
 
 from .const import (
     CONF_AREA,
+    CONF_AWAY_CALENDAR,
     CONF_CLIMATES,
     CONF_FALLBACK_RATE,
     CONF_HOLD,
     CONF_MARGIN,
     CONF_MATRIX,
+    CONF_NOTIFY,
     CONF_OCCUPANCY,
+    CONF_RETURN_HOLD,
     CONF_RULE_LABEL,
     CONF_WATCH,
     DEFAULT_FALLBACK_RATE,
     DEFAULT_HOLD,
     DEFAULT_MARGIN,
+    DEFAULT_RETURN_HOLD,
     DOMAIN,
     SUBENTRY_ROOM,
 )
@@ -70,6 +74,13 @@ SETTINGS_SCHEMA = {
     vol.Optional(CONF_FALLBACK_RATE, default=DEFAULT_FALLBACK_RATE): _number(
         1, 600, 1, "min/°C"
     ),
+    vol.Optional(CONF_AWAY_CALENDAR): selector.EntitySelector(
+        selector.EntitySelectorConfig(domain="calendar")
+    ),
+    vol.Optional(CONF_RETURN_HOLD, default=DEFAULT_RETURN_HOLD): _number(
+        0, 720, 5, "min"
+    ),
+    vol.Optional(CONF_NOTIFY, default=False): selector.BooleanSelector(),
 }
 
 

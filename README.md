@@ -11,7 +11,9 @@ Status: v0.1, parity with the [`climate_engine` blueprint](https://github.com/da
 - **Layering**: per room, the highest-priority active rule with a value wins. Rooms no rule sets are turned off.
 - **Occupancy**: `required` (only when occupied), `hold` (keeps going for the unoccupied hold after its start), `always`.
 - **Preheat**: starts a rule early by `(target − current) / rate × margin`, capped. Rate = Better Thermostat's learned `heating_power`, else the fallback rate.
-- **Away until**: while nobody is home before this time, rules are suppressed and rooms preheat to be ready by it.
+- **Away**: switch on + Away until (or an event in the Away calendar). With nobody home, all rules (incl. `always`) are suppressed; rooms only preheat to be ready by the return time. No time limit. The switch turns off at Away until or when someone gets home. Away until edits apply 20 s after the last change.
+- **Return hold**: after Away until (or the event end) with nobody home yet, rules act as occupied for this long (default 60 min), then normal.
+- **Preheat latch**: once a room starts preheating it keeps going until the target time.
 
 ## Install
 
@@ -28,14 +30,14 @@ HACS → Custom repositories → this repo, category Integration. Restart Home A
 |---|---|---|
 | Off | no | no (thermostats left as they are) |
 | Watch (default) | yes | no |
-| Active | yes | yes, only changes; resends all on start, when switched to Active, or after a thermostat was unavailable |
+| Active | yes | yes, only changes; resends all on start or when switched to Active; resends a room when its thermostat comes back or reverts a write within 30 s (not by a user) |
 
 ## Entities
 
-- System: mode, away until, preheat cap, occupied, active rules (attrs `rules`, `errors`).
+- System: mode, away (attrs `away`, `return_hold_until`), away until, preheat cap, occupied, active rules (attrs `rules`, `errors`).
 - Per room: desired temperature (`off` or °C; attrs `rule`, `reason`, `next_change`, `rate`).
 
-Errors (missing matrix row, broken rule script, room not in the matrix) also show as a persistent notification.
+Errors (missing matrix row, broken rule script, room not in the matrix) also show as a persistent notification. Optional (Notify when heating an empty house): a notification listing rooms heated while nobody is home, and why.
 
 ## Development
 

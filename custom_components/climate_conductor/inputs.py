@@ -104,6 +104,28 @@ def read_room(hass: HomeAssistant, climates: list[str]) -> RoomReading:
     )
 
 
+def drifted(hass: HomeAssistant, climates: list[str], value: float | str) -> bool:
+    """Return whether a thermostat lost what was sent, not by a user."""
+    for entity_id in climates:
+        state = hass.states.get(entity_id)
+        if (
+            state is None
+            or state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN)
+            or state.context.user_id
+        ):
+            continue
+        if value == "off":
+            if state.state != "off":
+                return True
+            continue
+        if state.state != "heat":
+            return True
+        target = _float(state.attributes.get("temperature"))
+        if target is not None and abs(target - float(value)) > 0.05:  # noqa: PLR2004
+            return True
+    return False
+
+
 def is_flaky(hass: HomeAssistant, climates: list[str]) -> bool:
     """Return whether any climate is unavailable or degraded."""
     for entity_id in climates:

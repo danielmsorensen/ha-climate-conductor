@@ -47,5 +47,5 @@ class RoomEntity(ConductorEntity):
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, f"{entry_id}_{room}")},
             name=title,
-            via_device=(DOMAIN, entry_id),
+            via_device_id=conductor.device_id,
         )

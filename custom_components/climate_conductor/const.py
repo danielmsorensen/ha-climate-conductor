@@ -17,6 +17,9 @@ CONF_MARGIN = "preheat_margin"
 CONF_FALLBACK_RATE = "fallback_rate"
 CONF_AREA = "area"
 CONF_CLIMATES = "climates"
+CONF_AWAY_CALENDAR = "away_calendar"
+CONF_RETURN_HOLD = "return_hold"
+CONF_NOTIFY = "notify_unoccupied"
 
 SUBENTRY_ROOM = "room"
 
@@ -29,5 +32,6 @@ DEFAULT_HOLD = 120
 DEFAULT_CAP = 180
 DEFAULT_MARGIN = 1.25
 DEFAULT_FALLBACK_RATE = 60
+DEFAULT_RETURN_HOLD = 60
 
 STORAGE_VERSION = 1

@@ -13,7 +13,10 @@
           "watch": "Re-evaluate when these change",
           "unoccupied_hold": "Unoccupied hold",
           "preheat_margin": "Preheat margin",
-          "fallback_rate": "Fallback heat-up rate"
+          "fallback_rate": "Fallback heat-up rate",
+          "away_calendar": "Away calendar",
+          "return_hold": "Return hold",
+          "notify_unoccupied": "Notify when heating an empty house"
         },
         "data_description": {
           "matrix": "Matrix Helper entity. Rows are profiles, columns are area IDs.",
@@ -22,7 +25,10 @@
           "watch": "Entities your rule scripts depend on.",
           "unoccupied_hold": "How long a Hold rule keeps heating with nobody home after its start.",
           "preheat_margin": "Multiplies the computed heat-up time.",
-          "fallback_rate": "Used when a room has no learned heating rate."
+          "fallback_rate": "Used when a room has no learned heating rate.",
+          "away_calendar": "Any event in this calendar means Away until it ends.",
+          "return_hold": "After the Away until time (or event end), keep heating this long if nobody is home yet.",
+          "notify_unoccupied": "Persistent notification listing rooms heating while nobody is home (Active mode)."
         }
       }
     },
@@ -40,7 +46,10 @@
           "watch": "Re-evaluate when these change",
           "unoccupied_hold": "Unoccupied hold",
           "preheat_margin": "Preheat margin",
-          "fallback_rate": "Fallback heat-up rate"
+          "fallback_rate": "Fallback heat-up rate",
+          "away_calendar": "Away calendar",
+          "return_hold": "Return hold",
+          "notify_unoccupied": "Notify when heating an empty house"
         }
       }
     },
@@ -86,6 +95,11 @@
           "watch": "Watch",
           "active": "Active"
         }
+      }
+    },
+    "switch": {
+      "away": {
+        "name": "Away"
       }
     },
     "datetime": {
