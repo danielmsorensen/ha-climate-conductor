@@ -201,7 +201,6 @@ class Conductor:
                 async_track_state_change_event(self.hass, [calendar], self._on_calendar)
             )
         # Away may have ended while Home Assistant was down.
-        await self.days.async_start()
         self._expire_while_down()
         self._start_away_timer()
         self._unsubs.append(async_at_started(self.hass, self._on_started))

@@ -91,3 +91,16 @@ def test_day_range():
     ]
     with pytest.raises(ValueError, match="before"):
         day_range(MON, MON - timedelta(days=1))
+
+
+def test_late_timed_event_stays_on_its_day():
+    e = DayEvent(
+        "Holiday", at(MON, 22), at(MON + timedelta(days=1)) + timedelta(minutes=30)
+    )
+    assert resolve(MON, [e], CFG) == "Holiday"
+    assert resolve(MON + timedelta(days=1), [e], CFG) == "WFH"
+
+
+def test_multi_day_timed_event_covers_middle_days():
+    e = DayEvent("Holiday", at(MON, 9), at(MON + timedelta(days=2), 17))
+    assert resolve(MON + timedelta(days=1), [e], CFG) == "Holiday"

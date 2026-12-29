@@ -55,7 +55,11 @@ def resolve(day: date, events: Iterable[DayEvent], cfg: DayConfig) -> str:
     best: tuple[timedelta, str] | None = None
     for e in events:
         begin = datetime(day.year, day.month, day.day, tzinfo=e.start.tzinfo)
-        if not (e.start < begin + timedelta(days=1) and e.end > begin):
+        noon = begin + timedelta(hours=12)
+        # Counts for the day it starts on and any day whose noon it covers,
+        # so an evening event running past midnight stays on its own day.
+        starts_today = begin <= e.start < begin + timedelta(days=1)
+        if not (starts_today or e.start <= noon < e.end):
             continue
         kind = cfg.match(e.summary)
         if kind is not None and (best is None or e.end - e.start < best[0]):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -40,6 +41,7 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
 HOURLY_MINUTE = 7  # re-read the calendar every hour at :07
+CALENDAR_TIMEOUT = 15  # seconds
 
 
 def day_config(options: Mapping[str, Any]) -> DayConfig:
@@ -83,6 +85,9 @@ class DayKeeper:
         self._picks: dict[str, str] = {}  # ISO date -> type, sticks for that day
         self._found: dict[str, str] = {}  # ISO date -> type from calendar/weekday
         self._on_change = on_change
+        self._entry = entry
+        self._stopped = False
+        self._lock = asyncio.Lock()  # one calendar read at a time, in order
         self._unsubs: list[CALLBACK_TYPE] = []
         self._store: Store[dict[str, Any]] = Store(
             hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}.days"
@@ -96,8 +101,9 @@ class DayKeeper:
     async def async_start(self) -> None:
         """Load picks, subscribe and work out the days."""
         stored = await self._store.async_load() or {}
-        self._picks = dict(stored.get("picks", {}))
-        self._found = dict(stored.get("found", {}))
+        # Re-match saved values: the day types may have changed since.
+        self._picks = self._matched(stored.get("picks", {}))
+        self._found = self._matched(stored.get("found", {}))
         hass = self.hass
         self._unsubs.append(
             async_track_time_change(hass, self._on_midnight, hour=0, minute=0, second=0)
@@ -120,15 +126,22 @@ class DayKeeper:
             )
         await self.async_update()
 
+    def _matched(self, saved: dict[str, str]) -> dict[str, str]:
+        return {k: kind for k, v in saved.items() if (kind := self.cfg.match(v))}
+
     async def async_stop(self) -> None:
         """Unsubscribe and save now (a reload loads straight away)."""
+        self._stopped = True
         for unsub in self._unsubs:
             unsub()
         self._unsubs.clear()
         await self._store.async_save(self._data())
 
     def _spawn(self) -> None:
-        self.hass.async_create_task(self.async_update(), f"{DOMAIN} day types")
+        if not self._stopped:
+            self._entry.async_create_background_task(
+                self.hass, self.async_update(), f"{DOMAIN} day types"
+            )
 
     @callback
     def _on_midnight(self, _now: datetime) -> None:
@@ -151,14 +164,23 @@ class DayKeeper:
             (s := self.hass.states.get(p)) is not None and s.state == STATE_HOME
             for p in self.people
         )
-        if home and self.today == self.cfg.workday:
+        today = dt_util.now().date().isoformat()
+        if home and self.today == self.cfg.workday and today not in self._picks:
             self._pick_days([dt_util.now().date()], self.cfg.wfh)
 
     async def async_update(self) -> None:
         """Re-read the calendar for today and tomorrow, then apply."""
-        today = dt_util.now().date()
-        days = [today, today + timedelta(days=1)]
-        events = await self._events(days[0], days[-1] + timedelta(days=1))
+        async with self._lock:
+            if self._stopped:
+                return
+            today = dt_util.now().date()
+            days = [today, today + timedelta(days=1)]
+            events = await self._events(days[0], days[-1] + timedelta(days=1))
+            if self._stopped:
+                return
+            self._resolve(days, events)
+
+    def _resolve(self, days: list[date], events: list[DayEvent] | None) -> None:
         for day in days:
             key = day.isoformat()
             if events is not None or key not in self._found:
@@ -170,17 +192,18 @@ class DayKeeper:
         if not self.calendar:
             return []
         try:
-            resp = await self.hass.services.async_call(
-                "calendar",
-                "get_events",
-                {
-                    "entity_id": self.calendar,
-                    "start_date_time": dt_util.start_of_local_day(first),
-                    "end_date_time": dt_util.start_of_local_day(end),
-                },
-                blocking=True,
-                return_response=True,
-            )
+            async with asyncio.timeout(CALENDAR_TIMEOUT):
+                resp = await self.hass.services.async_call(
+                    "calendar",
+                    "get_events",
+                    {
+                        "entity_id": self.calendar,
+                        "start_date_time": dt_util.start_of_local_day(first),
+                        "end_date_time": dt_util.start_of_local_day(end),
+                    },
+                    blocking=True,
+                    return_response=True,
+                )
             raw = (resp or {}).get(self.calendar, {}).get("events", [])
         except Exception:  # noqa: BLE001
             LOGGER.debug("Day calendar %s unreadable", self.calendar, exc_info=True)
@@ -250,4 +273,8 @@ class DayKeeper:
             )
             self._pick_days(soon, kind)
         else:
-            self._pick_days([d for d in days if d >= today], kind)
+            ahead = [d for d in days if d >= today]
+            if not ahead:
+                msg = "All those days are in the past"
+                raise ServiceValidationError(msg)
+            self._pick_days(ahead, kind)

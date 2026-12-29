@@ -9,6 +9,7 @@ from pytest_homeassistant.common import async_fire_time_changed
 from custom_components.climate_conductor import coordinator
 from custom_components.climate_conductor.const import (
     CONF_DAY_CALENDAR,
+    CONF_DAY_TYPES,
     CONF_STILL_HOME,
     CONF_STILL_HOME_TIME,
     DOMAIN,
@@ -249,3 +250,48 @@ async def test_set_day_type_rejects(hass, setup, data):
     await start()
     with pytest.raises(ServiceValidationError):
         await call_set(hass, **data)
+
+
+async def test_saved_value_not_in_options_dropped(hass, setup):
+    start, _, _ = setup
+    conductor = await start()
+    await pick(hass, TODAY, "Holiday")
+    hass.config_entries.async_update_entry(
+        conductor.entry,
+        options={
+            **conductor.entry.options,
+            CONF_DAY_TYPES: ["Workday", "WFH", "Weekend"],
+        },
+    )
+    await hass.async_block_till_done()
+    assert state(hass, TODAY) == "Workday"
+
+
+async def test_still_home_keeps_hand_pick(hass, setup):
+    start, _, freezer = setup
+    await start(**{CONF_STILL_HOME: ["person.a"], CONF_STILL_HOME_TIME: "10:05:00"})
+    await pick(hass, TODAY, "Workday")
+    await tick(hass, freezer, timedelta(minutes=6))
+    assert state(hass, TODAY) == "Workday"
+
+
+async def test_set_day_type_past_range_rejected(hass, setup):
+    start, _, _ = setup
+    await start()
+    with pytest.raises(ServiceValidationError):
+        await call_set(hass, type="WFH", first_day="2026-12-01", last_day="2026-12-02")
+
+
+async def test_selects_never_unknown_at_setup(hass, setup):
+    start, _, _ = setup
+    seen = []
+    hass.bus.async_listen(
+        "state_changed",
+        lambda e: (
+            seen.append(e.data["new_state"].state)
+            if e.data["entity_id"] == TODAY and e.data["new_state"]
+            else None
+        ),
+    )
+    await start()
+    assert seen == ["Workday"]
