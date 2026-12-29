@@ -6,12 +6,13 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.components import persistent_notification
-from homeassistant.const import CONF_NAME
+from homeassistant.const import CONF_NAME, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import CALLBACK_TYPE, Context, Event, callback
 from homeassistant.helpers import condition
 from homeassistant.helpers.debounce import Debouncer
 from homeassistant.helpers.event import (
     EventStateChangedData,
+    async_call_later,
     async_track_point_in_time,
     async_track_state_change_event,
     async_track_time_interval,
@@ -42,7 +43,13 @@ from .const import (
     STORAGE_VERSION,
     SUBENTRY_ROOM,
 )
-from .inputs import collect_script_rules, is_flaky, read_room, read_rows
+from .inputs import (
+    collect_script_rules,
+    drifted,
+    is_flaky,
+    read_room,
+    read_rows,
+)
 from .planner import Plan, PlanInput, RoomReading, Rule, Value, plan
 
 if TYPE_CHECKING:
@@ -54,6 +61,7 @@ if TYPE_CHECKING:
 
 TICK = timedelta(minutes=5)
 COOLDOWN = 5  # seconds between event-driven evaluations
+DRIFT_CHECK = 30  # seconds after a write to check it stuck
 
 
 class Conductor:
@@ -92,6 +100,9 @@ class Conductor:
         self._stopped = False
         self._sent: dict[str, Value] = {}
         self._flaky = True
+        self._recovered: set[str] = set()
+        self._drift_rooms: dict[str, Value] = {}
+        self._drift_unsub: CALLBACK_TYPE | None = None
         self._store: Store[dict[str, Any]] = Store(
             hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}"
         )
@@ -159,6 +170,9 @@ class Conductor:
             unsub()
         self._unsubs.clear()
         self._cancel_timer()
+        if self._drift_unsub:
+            self._drift_unsub()
+            self._drift_unsub = None
         self._debouncer.async_shutdown()
 
     def _spawn(self, coro: Coroutine[Any, Any, None]) -> None:
@@ -181,7 +195,21 @@ class Conductor:
         self._spawn(self.async_request())
 
     @callback
-    def _on_reading(self, _event: Event[EventStateChangedData]) -> None:
+    def _on_reading(self, event: Event[EventStateChangedData]) -> None:
+        old, new = event.data["old_state"], event.data["new_state"]
+        down = (STATE_UNAVAILABLE, STATE_UNKNOWN)
+        if (
+            old is not None
+            and new is not None
+            and old.state in down
+            and new.state not in down
+        ):
+            # Back with whatever it had before: resend this room.
+            self._recovered |= {
+                room
+                for room, climates in self.rooms.items()
+                if event.data["entity_id"] in climates
+            }
         self._spawn(self.async_request())
 
     @callback
@@ -292,41 +320,76 @@ class Conductor:
         resend = self._resend or (self._flaky and self._retry_flaky)
         self._resend = False
         self._retry_flaky = False
+        recovered, self._recovered = self._recovered, set()
+        written: dict[str, Value] = {}
         for room, room_plan in result.rooms.items():
             if self._stopped or self.mode != MODE_ACTIVE:
                 return
             value = room_plan.value
-            if not resend and self._sent.get(room) == value:
+            if not resend and room not in recovered and self._sent.get(room) == value:
                 continue
-            climates = self.rooms.get(room) or []
-            if not climates:
-                continue
-            try:
-                if value == "off":
-                    await self.hass.services.async_call(
-                        "climate",
-                        "turn_off",
-                        {"entity_id": climates},
-                        blocking=True,
-                        context=self.context,
-                    )
-                else:
-                    await self.hass.services.async_call(
-                        "climate",
-                        "set_temperature",
-                        {
-                            "entity_id": climates,
-                            "temperature": value,
-                            "hvac_mode": "heat",
-                        },
-                        blocking=True,
-                        context=self.context,
-                    )
-            except Exception:  # noqa: BLE001
-                LOGGER.warning("%s: could not set %s", self.name, room, exc_info=True)
+            if await self._write(room, value):
+                written[room] = value
         self._sent = {room: p.value for room, p in result.rooms.items()}
         self._flaky = any(is_flaky(self.hass, c) for c in self.rooms.values())
-        await self._store.async_save({"sent": self._sent, "flaky": self._flaky})
+        await self._store.async_save(self._stored())
+        if written and not self._stopped:
+            self._drift_rooms.update(written)
+            if self._drift_unsub:
+                self._drift_unsub()
+            self._drift_unsub = async_call_later(
+                self.hass, DRIFT_CHECK, self._on_drift_check
+            )
+
+    async def _write(self, room: str, value: Value) -> bool:
+        climates = self.rooms.get(room) or []
+        if not climates:
+            return False
+        # One context per write, so the logbook shows each write on its own.
+        self.context = Context()
+        try:
+            if value == "off":
+                await self.hass.services.async_call(
+                    "climate",
+                    "turn_off",
+                    {"entity_id": climates},
+                    blocking=True,
+                    context=self.context,
+                )
+            else:
+                await self.hass.services.async_call(
+                    "climate",
+                    "set_temperature",
+                    {"entity_id": climates, "temperature": value, "hvac_mode": "heat"},
+                    blocking=True,
+                    context=self.context,
+                )
+        except Exception:  # noqa: BLE001
+            LOGGER.warning("%s: could not set %s", self.name, room, exc_info=True)
+        return True
+
+    @callback
+    def _on_drift_check(self, _now: datetime) -> None:
+        self._drift_unsub = None
+        self._spawn(self._check_drift())
+
+    async def _check_drift(self) -> None:
+        """Resend once if a thermostat reverted a write (e.g. a TRV restoring its own setpoint)."""
+        rooms, self._drift_rooms = self._drift_rooms, {}
+        if self.mode != MODE_ACTIVE or self.plan is None:
+            return
+        for room, value in rooms.items():
+            if self._stopped:
+                return
+            room_plan = self.plan.rooms.get(room)
+            if room_plan is None or room_plan.value != value:
+                continue
+            if drifted(self.hass, self.rooms.get(room) or [], value):
+                LOGGER.debug("%s: %s drifted, resending", self.name, room)
+                await self._write(room, value)
+
+    def _stored(self) -> dict[str, Any]:
+        return {"sent": self._sent, "flaky": self._flaky}
 
     def _report(self, errors: list[str]) -> None:
         self.errors = errors
