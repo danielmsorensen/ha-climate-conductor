@@ -101,9 +101,10 @@ async def setup(hass, freezer):
     # Only labelled when a test wants a failing rule.
     er.async_get(hass).async_update_entity("script.broken", labels=set())
 
-    async def start(occupancy=None, watch=None, **extra):
+    async def start(occupancy=None, watch=None, entry_id=None, **extra):
         entry = MockConfigEntry(
             domain=DOMAIN,
+            entry_id=entry_id or "system",
             title="Home",
             options={
                 CONF_NAME: "Home",

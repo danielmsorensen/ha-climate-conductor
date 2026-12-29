@@ -17,6 +17,7 @@ async def test_diagnostics(hass, setup):
         "value": 21.0,
         "rule": "evening",
         "reason": "window",
+        "until": None,
     }
     assert diag["plan"]["active"] == ["evening"]
     assert diag["errors"] == []

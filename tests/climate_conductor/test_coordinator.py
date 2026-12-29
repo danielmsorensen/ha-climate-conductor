@@ -295,3 +295,20 @@ async def test_each_write_has_own_context(hass, setup):
     await conductor.async_refresh()
     first, second = calls["set"]
     assert first.context.id != second.context.id
+
+
+async def test_user_change_then_other_update_kept(hass, setup):
+    start, calls, freezer = setup
+    conductor = await start()
+    conductor.mode = "active"
+    await conductor.async_refresh(resend=True)
+    hass.states.async_set(
+        "climate.living", "heat", {"temperature": 23}, context=Context(user_id="u")
+    )
+    await tick(hass, freezer, 6)
+    # A later reading carries a fresh context without a user.
+    hass.states.async_set(
+        "climate.living", "heat", {"temperature": 23, "current_temperature": 19.5}
+    )
+    await tick(hass, freezer, 25)
+    assert len(calls["set"]) == 1

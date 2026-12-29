@@ -1,8 +1,9 @@
 from datetime import timedelta
 
 from homeassistant.components import persistent_notification
+from homeassistant.core import State
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant.common import async_fire_time_changed
+from pytest_homeassistant.common import async_fire_time_changed, mock_restore_cache
 
 from custom_components.climate_conductor.const import CONF_AWAY_CALENDAR, CONF_NOTIFY
 
@@ -157,4 +158,82 @@ async def test_no_notify_unless_enabled_and_active(hass, setup):
     start, _, _ = setup
     conductor = await start(occupancy=OCC, **{CONF_NOTIFY: True})
     await go_away(hass, conductor, 20)  # Watch mode
+    assert heating_note(hass, conductor) is None
+
+
+async def test_restart_keeps_open_ended_away(hass, setup):
+    start, _, _ = setup
+    past = (dt_util.now() - timedelta(hours=1)).isoformat()
+    mock_restore_cache(hass, [State(SWITCH, "on"), State(AWAY, past)])
+    conductor = await start(occupancy=OCC)
+    assert conductor.away_on is True
+
+
+async def test_restart_after_return_time_ends_away(hass, setup, hass_storage):
+    start, _, _ = setup
+    past = dt_util.now() - timedelta(minutes=30)
+    mock_restore_cache(hass, [State(SWITCH, "on"), State(AWAY, past.isoformat())])
+    hass_storage["climate_conductor.system"] = {
+        "version": 1,
+        "minor_version": 1,
+        "key": "climate_conductor.system",
+        "data": {"sent": {}, "flaky": False, "armed_until": past.isoformat()},
+    }
+    hass.states.async_set("person.a", "not_home")
+    conductor = await start(occupancy=OCC)
+    assert conductor.away_on is False
+    assert conductor.return_until == past.replace(microsecond=0) + timedelta(
+        minutes=60
+    ) or conductor.return_until == past + timedelta(minutes=60)
+
+
+async def test_calendar_unavailable_is_not_an_end(hass, setup):
+    start, _, _ = setup
+    hass.states.async_set(CAL, "on", {"end_time": "2026-12-10 18:00:00"})
+    conductor = await start(occupancy=OCC, **{CONF_AWAY_CALENDAR: CAL})
+    hass.states.async_set("person.a", "not_home")
+    await conductor.async_refresh()
+    hass.states.async_set(CAL, "unavailable")
+    await conductor.async_refresh()
+    assert conductor.return_until is None
+
+
+async def test_calendar_end_leaves_later_switch_on(hass, setup):
+    start, _, _ = setup
+    hass.states.async_set(CAL, "on", {"end_time": "2026-12-10 10:20:00"})
+    conductor = await start(occupancy=OCC, **{CONF_AWAY_CALENDAR: CAL})
+    await go_away(hass, conductor, 600)
+    hass.states.async_set(CAL, "off", {})
+    await conductor.async_refresh()
+    assert conductor.away_on is True
+    assert conductor.away is True
+    assert conductor.return_until is None
+
+
+async def test_switch_state_written_in_off_mode(hass, setup):
+    start, _, _ = setup
+    conductor = await start(occupancy=OCC)
+    conductor.mode = "off"
+    await hass.services.async_call(
+        "switch", "turn_on", {"entity_id": SWITCH}, blocking=True
+    )
+    assert hass.states.get(SWITCH).state == "on"
+
+
+async def test_return_hold_saved_in_watch_mode(hass, setup, hass_storage):
+    start, _, freezer = setup
+    conductor = await start(occupancy=OCC)
+    await go_away(hass, conductor, 20)
+    await tick(hass, freezer, 21 * 60)
+    await tick(hass, freezer, 15)
+    assert hass_storage["climate_conductor.system"]["data"]["return_until"]
+
+
+async def test_unload_dismisses_heating_note(hass, setup):
+    start, _, _ = setup
+    conductor = await start(occupancy=OCC, **{CONF_NOTIFY: True})
+    conductor.mode = "active"
+    await go_away(hass, conductor, 20)
+    assert heating_note(hass, conductor) is not None
+    await hass.config_entries.async_unload(conductor.entry.entry_id)
     assert heating_note(hass, conductor) is None

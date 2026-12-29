@@ -186,13 +186,15 @@ def test_away_preheat_latches():
     readings = {"living": RoomReading(current=19, rate=None)}  # lead 75
     kw = {"occupied": False, "away": True, "readings": readings}
     assert plan(mk([r], rows, away_in=110, **kw)).rooms["living"].value == "off"
-    latched = frozenset({("living", "R")})
+    # Started last run with the return 111 min away.
+    latched = {("living", "R"): 111}
     p = plan(mk([r], rows, away_in=110, latched=latched, **kw))
     assert p.rooms["living"].value == 20.0
     assert p.rooms["living"].reason == "away"
-    # Never beyond the cap.
-    beyond = mk([r], rows, away_in=200, latched=latched, **kw)
-    assert plan(beyond).rooms["living"].value == "off"
+    assert p.rooms["living"].until == 110
+    # Return pushed later: the latch no longer holds.
+    later = mk([r], rows, away_in=150, latched=latched, **kw)
+    assert plan(later).rooms["living"].value == "off"
 
 
 def test_preheat_latches():
@@ -201,8 +203,11 @@ def test_preheat_latches():
     readings = {"living": RoomReading(current=18, rate=None)}  # lead 75
     early = mk([r], rows, readings=readings, now=620)
     assert plan(early).rooms["living"].value == "off"
-    p = plan(replace(early, latched=frozenset({("living", "R")})))
+    p = plan(replace(early, latched={("living", "R"): 80}))
     assert p.rooms["living"].reason == "preheat"
+    assert p.rooms["living"].until == 80
+    moved = plan(replace(early, latched={("living", "R"): 60}))
+    assert moved.rooms["living"].value == "off"
 
 
 def test_return_hold_acts_occupied():

@@ -8,10 +8,13 @@ state access here, so it can be unit tested directly.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
-from typing import Literal
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Literal
 
 from homeassistant.util import slugify
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 DAY = 1440
 
@@ -60,7 +63,9 @@ class PlanInput:
     hold: int
     away: bool = False  # nobody home and Away on: only preheat for the return
     return_in: int | None = None  # minutes left acting occupied after a return
-    latched: frozenset[tuple[str, str]] = frozenset()  # (room, rule) preheating
+    # (room, rule) -> minutes left to its target when it started preheating; it
+    # keeps preheating while the target is no further away than that.
+    latched: Mapping[tuple[str, str], int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -70,6 +75,7 @@ class RoomPlan:
     value: Value
     rule: str | None
     reason: Reason
+    until: int | None = None  # preheat/away: minutes to the target
 
 
 @dataclass(frozen=True)
@@ -144,7 +150,7 @@ def plan(inp: PlanInput) -> Plan:  # noqa: PLR0912, PLR0915
             val: Value = "off" if cell <= 0 else float(cell)
             lead = _lead(inp, room, val)
             # Once preheating, keep going: lead shrinks as the room warms.
-            latched = (room, r.name) in inp.latched
+            limit = inp.latched.get((room, r.name))
             if may_pre and until_start > lead:
                 candidates.append(until_start - lead)
             if away_pre and away_in is not None and away_in > lead:
@@ -156,17 +162,18 @@ def plan(inp: PlanInput) -> Plan:  # noqa: PLR0912, PLR0915
                 else:
                     reason = "hold" if hold_on else "return"
             elif may_pre and (
-                until_start <= lead or (latched and until_start <= inp.cap)
+                until_start <= lead or (limit is not None and until_start <= limit)
             ):
                 reason = "preheat"
             elif (
                 away_pre
                 and away_in is not None
-                and (away_in <= lead or (latched and away_in <= inp.cap))
+                and (away_in <= lead or (limit is not None and away_in <= limit))
             ):
                 reason = "away"
             if reason is not None:
-                chosen[room] = RoomPlan(val, r.name, reason)
+                until = {"preheat": until_start, "away": away_in}.get(reason)
+                chosen[room] = RoomPlan(val, r.name, reason, until)
                 used = True
 
         if r.start != r.end:
